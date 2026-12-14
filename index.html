@@ -46,6 +46,12 @@ try {
   .theme-jade button{border-color:#2fae72}
   .theme-jade #msg{color:#ffd76a}
   .theme-jade footer{color:#7a9987}
+  .theme-frost h1{color:#bfe9ff;text-shadow:0 0 12px rgba(160,215,255,.55)}
+  .theme-frost #scores #level{color:#ffd76a}
+  .theme-frost canvas{background:#04101e;border-color:#3d7ab8;box-shadow:0 0 24px rgba(95,184,232,.18)}
+  .theme-frost button{border-color:#3d7ab8}
+  .theme-frost #msg{color:#bfe9ff}
+  .theme-frost footer{color:#7a99ad}
   @media (max-width:380px){
     h1{font-size:17px}
     #scores{font-size:12px}
@@ -186,10 +192,25 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
       startLine2: "Drag or arrow keys. Light every trace.",
       overTitle: "CIRCUIT BROKEN", overTitleColor: "#ffd76a",
       overLine2: "Press Start to light it again."
+    },
+    frost: {
+      name: "Frost",
+      grid: "rgba(160,215,255,0.07)",
+      moon: false, mist: false, snowMoon: true, snow: true,
+      bricks: ["#5fb8e8", "#9fdcf5", "#3d7ab8", "#cfeeff"],
+      paddle: "#a8dcf0",
+      ball: { color: "#fff8e1", glow: "#ffd76a", trail: "#e8c96a" },
+      particles: ["#bfe9ff", "#ffffff", "#ffd76a"],
+      glitchA: "rgba(160,215,255,0.45)", glitchB: "rgba(255,215,106,0.45)",
+      startLine1: "The freeze came overnight. 32 tiles of ice.",
+      startLine2: "Drag or arrow keys. Crack them open.",
+      overTitle: "FROZEN SOLID", overTitleColor: "#a8dcf0",
+      overLine2: "Press Start to thaw out."
     }
   };
   var SEASON_DEFAULTS = [
-    { theme: "spooky", start: [10, 15], end: [11, 2] } /* Halloween season */
+    { theme: "spooky", start: [10, 15], end: [11, 2] }, /* Halloween season */
+    { theme: "frost", start: [12, 15], end: [1, 2] } /* Christmas season; wraps the year boundary */
   ];
   function seasonalDefault(){
     try {
@@ -199,21 +220,25 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
         var s = SEASON_DEFAULTS[i];
         var afterStart = (m > s.start[0]) || (m === s.start[0] && d >= s.start[1]);
         var beforeEnd = (m < s.end[0]) || (m === s.end[0] && d <= s.end[1]);
-        if (afterStart && beforeEnd) return s.theme;
+        /* A window whose start month is after its end month wraps the
+           year boundary (Christmas: Dec 15 to Jan 2). */
+        var wraps = s.start[0] > s.end[0];
+        if (wraps ? (afterStart || beforeEnd) : (afterStart && beforeEnd)) return s.theme;
       }
     } catch (e) {}
-    return "classic";
+    return null;
   }
   var themeId = loadStored("gb-theme", null);
+  if (!themeId || !THEMES[themeId]) themeId = seasonalDefault(); /* In a holiday window the season picks the default. */
   if (!themeId || !THEMES[themeId]) themeId = "jade"; /* Jade Circuit is the default theme; a stored choice still wins. */
   var THEME = THEMES[themeId];
   var themeBtn = document.getElementById("themeBtn");
-  try { document.body.classList.toggle("theme-spooky", themeId === "spooky"); document.body.classList.toggle("theme-jade", themeId === "jade"); } catch (e) {}
+  try { document.body.classList.toggle("theme-spooky", themeId === "spooky"); document.body.classList.toggle("theme-jade", themeId === "jade"); document.body.classList.toggle("theme-frost", themeId === "frost"); } catch (e) {}
   themeBtn.textContent = "Theme: " + THEME.name;
   function applyTheme(id){
     themeId = THEMES[id] ? id : "classic";
     THEME = THEMES[themeId];
-    try { document.body.classList.toggle("theme-spooky", themeId === "spooky"); document.body.classList.toggle("theme-jade", themeId === "jade"); } catch (e) {}
+    try { document.body.classList.toggle("theme-spooky", themeId === "spooky"); document.body.classList.toggle("theme-jade", themeId === "jade"); document.body.classList.toggle("theme-frost", themeId === "frost"); } catch (e) {}
     themeBtn.textContent = "Theme: " + THEME.name;
     saveStored("gb-theme", themeId);
     /* Recolor the current wall to the theme palette. Layouts, HP, and
@@ -231,11 +256,15 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
     canvas.width = BOARD_W * dpr;
     canvas.height = BOARD_H * dpr;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    /* Setting canvas size clears it. The running loop redraws next
+       frame, but a paused or not-yet-started board would stay blank
+       after a resize/rotation — redraw now if state exists yet. */
+    if (typeof bricks !== "undefined" && bricks) draw();
   }
   sharpenCanvas();
   try { window.addEventListener("resize", sharpenCanvas); } catch (e) {}
 
-  var running = false, paused = false, gameOver = false, raf = 0, last = 0;
+  var running = false, paused = false, gameOver = false, raf = 0, last = 0, pauseStartedAt = 0;
   var finalScore = 0;
   var score = 0, lives = 3, level = 1;
   var shield = false, expandEndsAt = 0, levelClearEndsAt = 0;
@@ -503,8 +532,14 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
           var overlapLeft = (b.x + b.r) - br.x, overlapRight = (br.x + br.w) - (b.x - b.r);
           var overlapTop = (b.y + b.r) - br.y, overlapBottom = (br.y + br.h) - (b.y - b.r);
           var minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
-          if (minOverlap === overlapLeft || minOverlap === overlapRight) b.vx = -b.vx;
-          else b.vy = -b.vy;
+          /* Push the ball fully out along the hit side and send it
+             away from the brick. Flipping velocity alone leaves it
+             overlapping, so next frame re-collides: armored bricks
+             took a second chip and the ball could flip back in. */
+          if (minOverlap === overlapLeft) { b.x = br.x - b.r; b.vx = -Math.abs(b.vx); }
+          else if (minOverlap === overlapRight) { b.x = br.x + br.w + b.r; b.vx = Math.abs(b.vx); }
+          else if (minOverlap === overlapTop) { b.y = br.y - b.r; b.vy = -Math.abs(b.vy); }
+          else { b.y = br.y + br.h + b.r; b.vy = Math.abs(b.vy); }
           fixBall(b);
           break;
         }
@@ -621,7 +656,25 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
       ctx.fillStyle = i % 2 ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.13)";
       ctx.beginPath(); ctx.arc(sx, sy, 1, 0, Math.PI * 2); ctx.fill();
     }
-    if (themeId === "spooky") {
+    if (themeId === "frost") {
+      /* Carved snow-star, same depth standard as Jade Circuit:
+         dark groove first, an icy light line laid into it. */
+      var cx = br.x + br.w / 2, cy = br.y + br.h / 2;
+      var sr = Math.min(8.5, br.w * 0.22);
+      for (var fpass = 0; fpass < 2; fpass++) {
+        ctx.strokeStyle = fpass ? "rgba(235,250,255,0.6)" : "rgba(0,25,50,0.5)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (var arm = 0; arm < 6; arm++) {
+          var ang = Math.PI / 2 + arm * Math.PI / 3;
+          ctx.moveTo(cx - Math.cos(ang) * sr, cy - Math.sin(ang) * sr + (fpass ? 0 : 0.8));
+          ctx.lineTo(cx + Math.cos(ang) * sr, cy + Math.sin(ang) * sr + (fpass ? 0 : 0.8));
+        }
+        ctx.stroke();
+      }
+      ctx.fillStyle = "rgba(245,253,255,0.85)";
+      ctx.beginPath(); ctx.arc(cx, cy, 1.6, 0, Math.PI * 2); ctx.fill();
+    } else if (themeId === "spooky") {
       /* Carved gothic arch, same depth standard as Jade Circuit:
          dark groove first, a dim candlelit line laid into it. */
       var ax = br.x + br.w / 2, aw = Math.min(9, br.w * 0.24);
@@ -688,6 +741,32 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
     ctx.beginPath(); ctx.arc(mx + 6, my + 7, 3.5, 0, Math.PI * 2); ctx.fill();
     ctx.beginPath(); ctx.arc(mx + 8, my - 8, 2.5, 0, Math.PI * 2); ctx.fill();
   }
+  function drawSnowMoon(){
+    var mx = 348, my = 40, mr = 22;
+    var g = ctx.createRadialGradient(mx, my, mr * 0.2, mx, my, mr * 2.4);
+    g.addColorStop(0, "rgba(215,235,255,0.85)");
+    g.addColorStop(0.4, "rgba(160,200,245,0.26)");
+    g.addColorStop(1, "rgba(160,200,245,0)");
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(mx, my, mr * 2.4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#eef6ff";
+    ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "rgba(140,170,205,0.5)";
+    ctx.beginPath(); ctx.arc(mx - 7, my - 4, 5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(mx + 6, my + 7, 3.5, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(mx + 8, my - 8, 2.5, 0, Math.PI * 2); ctx.fill();
+  }
+  function drawSnow(){
+    var t = 0;
+    if (!reducedMotion) { try { t = performance.now() / 1000; } catch (e) {} }
+    for (var i = 0; i < 46; i++) {
+      var seed = (i * 137 + 61) % 997;
+      var fx = (seed * 89) % BOARD_W + (reducedMotion ? 0 : Math.sin(t * 0.7 + i) * 6);
+      var fy = reducedMotion ? ((seed * 53) % BOARD_H) : (((seed * 53 + t * (14 + (seed % 5) * 5)) % (BOARD_H + 12)) - 6);
+      ctx.fillStyle = "rgba(240,250,255," + (0.35 + (seed % 5) * 0.12) + ")";
+      ctx.beginPath(); ctx.arc(fx, fy, 1 + (seed % 3) * 0.6, 0, Math.PI * 2); ctx.fill();
+    }
+  }
   function drawMist(){
     var t = 0;
     if (!reducedMotion) { try { t = performance.now() / 1000; } catch (e) {} }
@@ -704,13 +783,15 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
     ctx.clearRect(0, 0, BOARD_W, BOARD_H);
     if (THEME.plate && plateReady) ctx.drawImage(plateImg, 0, 0, BOARD_W, BOARD_H);
     if (THEME.moon) drawMoon();
+    if (THEME.snowMoon) drawSnowMoon();
     ctx.strokeStyle = THEME.grid; ctx.lineWidth = 1;
     for (var gx = 0; gx <= BOARD_W; gx += 40) { ctx.beginPath(); ctx.moveTo(gx, 0); ctx.lineTo(gx, BOARD_H); ctx.stroke(); }
     for (var gy = 0; gy <= BOARD_H; gy += 40) { ctx.beginPath(); ctx.moveTo(0, gy); ctx.lineTo(BOARD_W, gy); ctx.stroke(); }
     if (THEME.mist) drawMist();
+    if (THEME.snow) drawSnow();
     bricks.forEach(function(br){
       if (!br.alive) return;
-      if (themeId === "jade" || themeId === "spooky") { drawDeepBrick(br); }
+      if (themeId === "jade" || themeId === "spooky" || themeId === "frost") { drawDeepBrick(br); }
       else { ctx.fillStyle = br.color; ctx.fillRect(br.x, br.y, br.w, br.h); }
       /* Armored bricks wear their hits: white ring for 2-hit,
          magenta ring for 3-hit. */
@@ -812,9 +893,24 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
     draw();
     raf = requestAnimationFrame(loop);
   }
+  /* Expand and level-clear deadlines are wall-clock (Date.now), so
+     without this, pausing eats them: resume after 12s and the wide
+     paddle is gone, or the level-clear pause already elapsed.
+     Freeze both by shifting them forward by the paused duration. */
+  function setPaused(next){
+    if (paused === next) return;
+    paused = next;
+    if (paused) { pauseStartedAt = Date.now(); }
+    else if (pauseStartedAt) {
+      var shift = Date.now() - pauseStartedAt;
+      if (expandEndsAt) expandEndsAt += shift;
+      if (levelClearEndsAt) levelClearEndsAt += shift;
+      pauseStartedAt = 0;
+    }
+  }
   function start(){
-    if (!running) { resetGame(); running = true; paused = false; msgEl.textContent = ""; }
-    else if (paused) { paused = false; }
+    if (!running) { resetGame(); running = true; setPaused(false); msgEl.textContent = ""; }
+    else if (paused) { setPaused(false); }
     else { resetGame(); }
     startBtn.textContent = "Restart";
     pauseBtn.textContent = "Pause";
@@ -823,7 +919,7 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
   }
   function togglePause(){
     if (!running) return;
-    paused = !paused;
+    setPaused(!paused);
     pauseBtn.textContent = paused ? "Resume" : "Pause";
     if (paused) { draw(); }
     else { last = 0; raf = requestAnimationFrame(loop); }
@@ -831,7 +927,7 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
   startBtn.addEventListener("click", start);
   pauseBtn.addEventListener("click", togglePause);
   themeBtn.addEventListener("click", function(){
-    var order = ["classic", "spooky", "jade"];
+    var order = ["classic", "spooky", "jade", "frost"];
     applyTheme(order[(order.indexOf(themeId) + 1) % order.length]);
     blip(520, 0.08);
   });
