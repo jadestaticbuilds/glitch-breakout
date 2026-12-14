@@ -292,6 +292,24 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
     } catch (e) {}
   }
 
+  /* Frost soundtrack: Gemini-generated track ("The Ascent at Daybreak"),
+     loop-trimmed to a 36s seamless loop, shipped Dec 14, 2026 with
+     George's approval. Plays only while a run is live; the Sound
+     toggle governs it exactly like the blips. */
+  var music = null;
+  try {
+    music = new Audio("frost-loop.mp3");
+    music.loop = true; music.volume = 0.55; music.preload = "auto";
+  } catch (e) { music = null; }
+  function musicPlay(){
+    if (!music || !soundOn) return;
+    try { var pr = music.play(); if (pr && pr.catch) pr.catch(function(){}); } catch (e) {}
+  }
+  function musicPause(){
+    if (!music) return;
+    try { music.pause(); } catch (e) {}
+  }
+
   function clampPaddle(){
     if (paddle.x < 4) paddle.x = 4;
     if (paddle.x > BOARD_W - paddle.w - 4) paddle.x = BOARD_W - paddle.w - 4;
@@ -556,7 +574,7 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
           } else {
             lives--; updateHud();
             if (lives <= 0) {
-              running = false; cancelAnimationFrame(raf);
+              running = false; cancelAnimationFrame(raf); musicPause();
               gameOver = true; finalScore = score;
               msgEl.textContent = "Signal lost. Press Start to jack back in.";
               startBtn.textContent = "Start";
@@ -915,14 +933,14 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
     startBtn.textContent = "Restart";
     pauseBtn.textContent = "Pause";
     last = 0; cancelAnimationFrame(raf); raf = requestAnimationFrame(loop);
-    blip(520, 0.08);
+    blip(520, 0.08); musicPlay();
   }
   function togglePause(){
     if (!running) return;
     setPaused(!paused);
     pauseBtn.textContent = paused ? "Resume" : "Pause";
-    if (paused) { draw(); }
-    else { last = 0; raf = requestAnimationFrame(loop); }
+    if (paused) { draw(); musicPause(); }
+    else { last = 0; cancelAnimationFrame(raf); raf = requestAnimationFrame(loop); musicPlay(); }
   }
   startBtn.addEventListener("click", start);
   pauseBtn.addEventListener("click", togglePause);
@@ -935,6 +953,7 @@ html,body{-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;us
     soundOn = !soundOn;
     soundBtn.textContent = soundOn ? "Sound: On" : "Sound: Off";
     saveStored("gb-sound", soundOn ? "on" : "off");
+    if (!soundOn) musicPause(); else if (running && !paused) musicPlay();
   });
   document.addEventListener("keydown", function(e){
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") e.preventDefault();
